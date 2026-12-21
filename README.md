@@ -37,6 +37,26 @@ Reply Synthetic reply. Checklist reviewed.
 Temporary workspace removed.
 ```
 
+## Optional Docker sandbox
+
+Docker is optional. The local stdio setup does not require Docker. To try the bridge in a disposable container, install and start Docker Engine or Docker Desktop. The example below uses the official `python:3.13` image, Git in that image, and internet access to pull the image, clone the repository and install the pinned dependencies.
+
+This runs as a non-root user with a read-only root filesystem, a writable 1 GiB temporary filesystem and no host mounts. Docker networking remains available during setup and testing. Stopping the container removes the checkout, virtual environment and temporary state.
+
+```bash
+docker run -d --rm --name ai-bridge-sandbox --user 1000:1000 --workdir /tmp --env HOME=/tmp --read-only --tmpfs /tmp:rw,exec,size=1g,mode=1777 --cap-drop=ALL --security-opt=no-new-privileges python:3.13 sleep infinity
+docker exec ai-bridge-sandbox git clone https://github.com/kidmcsydney/ai-bridge-mcp.git
+docker exec -w /tmp/ai-bridge-mcp ai-bridge-sandbox python -m venv .venv
+docker exec -w /tmp/ai-bridge-mcp ai-bridge-sandbox .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements.txt
+docker exec -w /tmp/ai-bridge-mcp ai-bridge-sandbox .venv/bin/python -m pip install --no-deps --no-build-isolation .
+docker exec -w /tmp/ai-bridge-mcp ai-bridge-sandbox .venv/bin/python -m pip check
+docker exec -w /tmp/ai-bridge-mcp ai-bridge-sandbox .venv/bin/python examples/demo.py
+docker exec -w /tmp/ai-bridge-mcp ai-bridge-sandbox .venv/bin/python -m pytest
+docker stop ai-bridge-sandbox
+```
+
+The demo uses synthetic messages between two stdio MCP processes; it does not connect live model clients. Paths generated inside this container are not host client paths. For live clients, follow the local setup above and connect your apps below.
+
 ## Connect your apps
 
 1. Activate the environment above and initialise a private workspace.
