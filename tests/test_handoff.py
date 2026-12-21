@@ -318,3 +318,146 @@ def test_preserve_target_and_refuse_changes_without_a_summary(settings, store):
         with pytest.raises(BridgeError, match="fresh summary"):
             handoff.submit(settings, store, "chatgpt", "now", key, **changes)
     assert handoff.job(store, "chatgpt", key)["state"] == "ready"
+
+
+def test_quota_ping_pong_is_blocked_across_agents_and_new_ids(settings, store):
+    from ai_bridge.store import Store
+
+    first = handoff.submit(
+        settings,
+        store,
+        "chatgpt",
+        "checkpoint",
+        summary="Synthetic task A",
+        target="claude-code",
+        quota_pct=90,
+    )
+    assert first["state"] in ("queued", "running", "failed")
+    # The real background worker finds no eligible adapter in this isolated config.
+    for _ in range(100):
+        first = handoff.submit(settings, store, "chatgpt", "status", first["task_id"])
+        if first["state"] not in ("queued", "running"):
+            break
+        time.sleep(0.05)
+    assert first["state"] == "failed" and "No eligible target" in first["answer"]
+    other = Store(settings.db_path)
+    try:
+        blocked = handoff.submit(
+            settings,
+            other,
+            "claude-code",
+            "checkpoint",
+            summary=" Synthetic   task A\n",
+            target="chatgpt",
+            quota_pct=95,
+        )
+    finally:
+        other.close()
+    assert blocked["task_id"] != first["task_id"]
+    assert blocked["state"] == "blocked"
+    assert blocked["reason"] == "checkpoint_cooldown"
+    assert "No worker started" in blocked["instruction"]
+    assert (
+        time.time() < blocked["retry_at"] <= time.time() + handoff.CHECKPOINT_COOLDOWN
+    )
+    assert blocked["attempts"] == []
+    assert handoff.job(store, "claude-code", blocked["task_id"])["worker"] is None
+    assert (
+        handoff.submit(settings, store, "claude-code", "now", blocked["task_id"])
+        == blocked
+    )
+    repeat = handoff.submit(
+        settings, store, "antigravity", "now", summary="Synthetic task A"
+    )
+    assert repeat["state"] == "blocked" and repeat["retry_at"] == blocked["retry_at"]
+    assert store.list_asks() == []
+
+
+def test_normal_dispatch_refresh_expiry_and_distinct_scopes(settings, store):
+    def save(summary, agent="chatgpt", **kwargs):
+        return handoff.submit(
+            settings, store, agent, "checkpoint", summary=summary, **kwargs
+        )["task_id"]
+
+    first = save("Synthetic draft")
+    refreshed = handoff.submit(
+        settings,
+        store,
+        "chatgpt",
+        "checkpoint",
+        first,
+        summary="Synthetic revision",
+        context_pct=89,
+    )
+    assert refreshed["state"] == "ready"
+    assert not store.query("SELECT * FROM handoff_cooldowns")
+    assert handoff._queue(store, "chatgpt", first, "manual")
+    assert handoff.job(store, "chatgpt", first)["state"] == "queued"
+    assert not handoff._queue(store, "chatgpt", first, "manual")
+    assert handoff.job(store, "chatgpt", first)["state"] == "queued"
+    for text in ["Synthetic draft", "Synthetic independent"]:
+        assert handoff._queue(store, "chatgpt", save(text), "context")
+    # Clearance boundaries must not disclose that a confidential task exists.
+    normal = save("Synthetic revision", "muse")
+    assert handoff._queue(store, "muse", normal, "quota")
+    # Age the persisted reservations without replacing the production clock.
+    store.query("UPDATE handoff_cooldowns SET expires=?", [time.time() - 1])
+    fresh = save("Synthetic revision", "claude-code")
+    assert handoff._queue(store, "claude-code", fresh, "quota")
+    assert len(store.query("SELECT * FROM handoff_cooldowns")) == 1
+
+
+def test_concurrent_dispatch_claims_one_slot_across_connections(settings, store):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from ai_bridge.store import Store
+
+    agents = ("chatgpt", "claude-code")
+    keys = [
+        handoff.submit(settings, store, agent, "checkpoint", summary="Synthetic race")[
+            "task_id"
+        ]
+        for agent in agents
+    ]
+    barrier = Barrier(2)
+
+    def claim(pair):
+        agent, key = pair
+        connection = Store(settings.db_path)
+        try:
+            barrier.wait(timeout=5)
+            return handoff._queue(connection, agent, key, "quota")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(claim, zip(agents, keys))) == [False, True]
+    assert sorted(
+        row["state"] for row in store.query("SELECT state FROM handoffs")
+    ) == ["blocked", "queued"]
+
+
+def test_hook_reports_block_instead_of_claiming_transfer(settings, store, capsys):
+    source = handoff.submit(
+        settings, store, "chatgpt", "checkpoint", summary="Synthetic hook"
+    )
+    assert handoff._queue(store, "chatgpt", source["task_id"], "quota")
+    event = {"session_id": "synthetic-turn", "hook_event_name": "UserPromptSubmit"}
+    handoff.hook(settings, "claude-code", "hook", event)
+    capsys.readouterr()
+    key = store.query("SELECT id FROM handoffs WHERE owner='claude-code'")[0]["id"]
+    handoff.submit(
+        settings, store, "claude-code", "checkpoint", key, summary="Synthetic hook"
+    )
+    event.update(
+        hook_event_name="PostToolBatch", rate_limits={"primary": {"used_percent": 99}}
+    )
+    handoff.hook(settings, "claude-code", "hook", event)
+    output = json.loads(capsys.readouterr().out)
+    assert output["continue"] is False
+    assert "blocked" in output["stopReason"] and "requested" not in output["stopReason"]
+    assert (
+        handoff.submit(settings, store, "claude-code", "status", key)["state"]
+        == "blocked"
+    )

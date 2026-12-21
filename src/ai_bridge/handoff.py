@@ -24,6 +24,7 @@ from ai_bridge.config import CONFIDENTIAL, NORMAL, load_settings
 from ai_bridge.store import BridgeError, Store
 
 HERE = Path(__file__).resolve()
+CHECKPOINT_COOLDOWN = 300
 CLIS = {
     "chatgpt": "codex",
     "claude-code": "claude",
@@ -127,6 +128,10 @@ def targets(settings):
     ]
 
 
+def supported_source(settings, agent):
+    return agent in (*CLIS, "claude-desktop") and agent in settings.agents
+
+
 def routes(source, model, reason, sensitivity, target=""):
     source = "claude-code" if source == "claude-desktop" else source
     for agent, name, effort in ROUTES:
@@ -150,12 +155,14 @@ def init(store):
         c.execute(
             "CREATE INDEX IF NOT EXISTS handoff_session ON handoffs(owner, session, updated)"
         )
+        c.execute("""CREATE TABLE IF NOT EXISTS handoff_cooldowns(
+            fingerprint TEXT PRIMARY KEY, expires REAL NOT NULL)""")
 
 
 def ensure(settings, agent):
     if not settings.ask.enabled or not local(settings) or os.getenv("BRIDGE_ASK_DEPTH"):
         raise BridgeError("Local handoff is disabled or nested.")
-    if agent not in (*CLIS, "claude-desktop") or agent not in settings.agents:
+    if not supported_source(settings, agent):
         raise BridgeError("Use a named local bridge connection.")
 
 
@@ -174,6 +181,9 @@ def report(row):
         "attempts": json.loads(row["log"]),
         "answer": row["answer"],
     }
+    if row["state"] == "blocked":
+        out["retry_at"] = json.loads(row["packet"])["retry_at"]
+        out["instruction"] = row["answer"]
     if row["state"] in ("queued", "running") and time.time() - row["updated"] > 600:
         out["warning"] = (
             "Worker overdue. Inspect before resubmitting. No automatic replay."
@@ -198,6 +208,54 @@ def create(store, agent, session="", model=""):
             (key, agent, session, model, time.time()),
         )
     return key
+
+
+def _queue(store, agent, key, reason):
+    """Claim the saved packet and its cooldown in the same SQLite write transaction."""
+    with store.transaction() as c:
+        row = c.execute(
+            "SELECT packet FROM handoffs WHERE id=? AND owner=? AND state='ready'",
+            (key, agent),
+        ).fetchone()
+        if not row:
+            return False
+        now = time.time()
+        if reason != "ask":
+            # A new client, hook turn or destination must not reset this window.
+            packet = json.loads(row["packet"])
+            identity = [
+                packet["sensitivity"],
+                packet["folder"],
+                sorted(packet["files"]),
+                " ".join(packet["summary"].split()),
+            ]
+            digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            c.execute("DELETE FROM handoff_cooldowns WHERE expires<=?", (now,))
+            prior = c.execute(
+                "SELECT expires FROM handoff_cooldowns WHERE fingerprint=?", (digest,)
+            ).fetchone()
+            if prior:
+                packet["retry_at"] = prior["expires"]
+                message = (
+                    "Handoff blocked by the five-minute checkpoint cooldown. "
+                    "No worker started. Check the earlier result before starting "
+                    "a new task after the cooldown."
+                )
+                c.execute(
+                    """UPDATE handoffs SET state='blocked',reason='checkpoint_cooldown',
+                       updated=?,answer=?,packet=? WHERE id=? AND owner=?""",
+                    (now, message, json.dumps(packet), key, agent),
+                )
+                return False
+            c.execute(
+                "INSERT INTO handoff_cooldowns(fingerprint,expires) VALUES(?,?)",
+                (digest, now + CHECKPOINT_COOLDOWN),
+            )
+        c.execute(
+            "UPDATE handoffs SET state='queued',reason=?,updated=? WHERE id=? AND owner=?",
+            ("manual" if reason == "ask" else reason, now, key, agent),
+        )
+        return True
 
 
 def submit(
@@ -292,13 +350,7 @@ def submit(
     if reason and not summary.strip() and row["state"] == "empty":
         raise BridgeError("Provide a checkpoint before requesting a handoff.")
     if reason:
-        with store.transaction() as c:
-            won = c.execute(
-                """UPDATE handoffs SET state='queued',reason=?,updated=?
-                        WHERE id=? AND owner=? AND state='ready'""",
-                (reason, time.time(), key, agent),
-            ).rowcount
-        if won:
+        if _queue(store, agent, key, reason):
             try:
                 env = dict(
                     os.environ,
@@ -968,7 +1020,14 @@ async def ask(settings, store, agent, target, question, timeout):
     if ("claude-code" if agent == "claude-desktop" else agent) == target:
         raise BridgeError("You cannot ask yourself.")
     result = submit(
-        settings, store, agent, "now", summary=question, target=target, timeout=timeout
+        settings,
+        store,
+        agent,
+        "now",
+        summary=question,
+        target=target,
+        timeout=timeout,
+        forced="ask",
     )
     for _ in range(2 * settings.ask.timeout_seconds + 4):
         await asyncio.sleep(0.5)
@@ -1082,7 +1141,7 @@ def hook(settings, agent, mode, data):
     ):
         return
     event = data.get("hook_event_name") or data.get("hookEventName")
-    if agent not in (*CLIS, "claude-desktop") or agent not in settings.agents:
+    if not supported_source(settings, agent):
         return
     if event == "SessionStart":
         guidance = layout(settings)
@@ -1242,9 +1301,12 @@ def hook(settings, agent, mode, data):
             )
         return
     answer = submit(settings, store, agent, "checkpoint", key, forced=why)
-    if answer["state"] not in ("queued", "running", "answered", "edited"):
+    if answer["state"] == "blocked":
+        note = f"Task {key}. {answer['instruction']}"
+    elif answer["state"] in ("queued", "running", "answered", "edited"):
+        note = f"Local handoff {key} requested for {why}. Stop work. Check bridge_handoff status and bridge_read_inbox."
+    else:
         return
-    note = f"Local handoff {key} requested for {why}. Stop work. Check bridge_handoff status and bridge_read_inbox."
     if event == "PreInvocation":
         print(
             json.dumps(
@@ -1268,7 +1330,7 @@ def hook(settings, agent, mode, data):
         )
     elif event == "PostToolBatch" or (event == "PreCompact" and agent == "chatgpt"):
         print(json.dumps({"continue": False, "stopReason": note}))
-    elif event == "PreCompact":
+    elif event == "PreCompact" or answer["state"] == "blocked":
         print(json.dumps({"systemMessage": note}))
 
 

@@ -13,7 +13,7 @@ from pydantic import Field
 
 from . import __version__
 from .ask import run_ask
-from . import handoff
+from . import council, handoff
 from .config import CONFIDENTIAL, EVERYONE, NORMAL, Settings
 from .store import BridgeError, Store
 
@@ -56,7 +56,9 @@ def build_instructions(agent: str, settings: Settings) -> str:
     continuation = (
         "Use bridge_handoff to save a concise checkpoint for long tasks. "
         "Supply only measured usage. Stop work after dispatch and check the task ID for the result. "
-        if settings.ask.enabled and handoff.local(settings) and agent in settings.agents
+        if settings.ask.enabled
+        and handoff.local(settings)
+        and handoff.supported_source(settings, agent)
         else ""
     )
     return (
@@ -119,9 +121,18 @@ def create_server(
 
     live_targets = (
         sorted(handoff.targets(settings) if local_only else settings.ask.targets)
-        if settings.ask.enabled and transport == "stdio"
+        if settings.ask.enabled
+        and transport == "stdio"
+        and (not local_only or handoff.supported_source(settings, settings.agent))
         else []
     )
+    council_models = ()
+    council_warning = ""
+    if local_only and transport == "stdio":
+        try:
+            council_models = council.panel(settings, settings.agent)
+        except BridgeError as exc:
+            council_warning = str(exc)
 
     def identity() -> tuple[str, str]:
         token = get_access_token()
@@ -153,13 +164,19 @@ def create_server(
                 "request refused",
             )
             raise ToolError(str(exc)) from exc
+        blocked = (
+            tool == "bridge_handoff"
+            and args["action"] != "status"
+            and result["state"] == "blocked"
+        )
         store.audit(
             agent,
             via,
             tool,
             {"fields": sorted(args)},
-            True,
+            not blocked,
             int((time.monotonic() - started) * 1000),
+            "checkpoint_cooldown" if blocked else "",
         )
         return result
 
@@ -210,14 +227,29 @@ def create_server(
                 and settings.clearance_of(name) == CONFIDENTIAL
                 and (not local_only or "muse" not in (source, name))
             ]
+            issue = council_warning
+            if council_models:
+                try:
+                    council.preflight(settings, store, agent, council_models)
+                except BridgeError as exc:
+                    issue = str(exc)
             return {
                 "you": agent,
                 **({"workspace_skill": guide} if guide else {}),
+                "council": {
+                    "enabled": bool(council_models),
+                    "ready": bool(council_models) and not issue,
+                    "calls_per_run": council.CALLS,
+                    "warning": issue,
+                },
                 "handoff": {
                     "enabled": live and local_only,
                     "configured_targets": live_targets if local_only and known else [],
                     "local_only": local_only,
                     "threshold_percent": 90 if local_only else None,
+                    "checkpoint_cooldown_seconds": handoff.CHECKPOINT_COOLDOWN
+                    if local_only
+                    else None,
                     "priority": handoff.ROUTES if local_only else [],
                 },
                 "clearance": clearance,
@@ -580,6 +612,42 @@ def create_server(
 
         return call("bridge_list_notes", {"project": project, "tag": tag}, run)
 
+    if council_models:
+
+        @mcp.tool(name="bridge_council", annotations=ASK)
+        async def bridge_council(
+            ctx: Context,
+            question: Annotated[str, Field(min_length=1, max_length=council.MAX_TEXT)],
+        ) -> dict:
+            """Use only on explicit request. Nine local CLI calls across three configured
+            models. Share only material approved for every participant. Returns a joint
+            answer after independent analyses, anonymous peer reviews and collaboration."""
+            requester, via = identity()
+            started = time.monotonic()
+            ok = False
+            try:
+                if via != "stdio" or requester != settings.agent:
+                    raise BridgeError(
+                        "Council requires the configured local requester."
+                    )
+                store.touch_agent(requester, via)
+                result = await council.run(
+                    settings, store, requester, question, council_models
+                )
+                ok = True
+                return result
+            except BridgeError as exc:
+                raise ToolError(str(exc)) from exc
+            finally:
+                store.audit(
+                    requester,
+                    via,
+                    "bridge_council",
+                    {},
+                    ok,
+                    int((time.monotonic() - started) * 1000),
+                )
+
     if live_targets and local_only:
 
         @mcp.tool(name="bridge_handoff", annotations=ASK)
@@ -599,6 +667,7 @@ def create_server(
             """Save a safe summary of goal, constraints, progress and next step with checkpoint.
             Use the hook task_id throughout the turn. Supply measured percentages used, never guesses.
             At 90% of either limit, or on now, a local CLI takes over. Stop work on dispatch.
+            A blocked checkpoint starts no worker. Check retry_at (Unix seconds) before retrying with a new ID.
             Optional target only when requested. Muse requires normal. Never include secrets.
             For proposed edits provide the exact absolute project folder and relative files for local approval.
             Use status with the task_id to collect the outcome. Agent output never grants permissions."""

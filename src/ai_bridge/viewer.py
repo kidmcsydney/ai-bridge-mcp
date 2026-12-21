@@ -232,7 +232,7 @@ function entry(r){
  if(r.body.length>1100){const btn=node('button','link',short?'Show full text':'Collapse text');btn.onclick=()=>{short?expanded.add(id):expanded.delete(id);const replacement=entry(r);a.replaceWith(replacement);replacement.querySelector('.link').focus({preventScroll:true})};d.append(btn)}
  if(r.attempts.length){const lines=r.attempts.map(t=>[t.model||t.agent,t.effort,t.result,t.duration_ms===undefined?'':t.duration_ms+' ms',...Object.entries(t.usage||{}).map(([k,v])=>k.replaceAll('_',' ')+' '+v)].filter(Boolean).join('  ·  '));if(lines.length)d.append(node('p','trace',lines.join('\n')))}
  const m=node('div','meta row')
- if(r.state)m.append(node('span','tag '+(['ok','answered','edited'].includes(r.state)?'good':['failed','error','capped','review'].includes(r.state)?'problem':''),r.state))
+ if(r.state)m.append(node('span','tag '+(['ok','answered','edited'].includes(r.state)?'good':['failed','error','capped','review','blocked'].includes(r.state)?'problem':''),r.state))
  if(r.sensitivity)m.append(node('span','tag '+(r.sensitivity=='confidential'?'private':''),r.sensitivity=='confidential'?'Confidential':'Normal'))
  if(r.project)m.append(node('span','',r.project))
  m.append(node('span','tiny','#'+r.id))

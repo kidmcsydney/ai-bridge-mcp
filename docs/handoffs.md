@@ -60,6 +60,7 @@ Stop work in the source client when the task is queued. Check the result with th
 | --- | --- |
 | `empty` or `ready` | Supply or refresh the checkpoint. State your goal, constraints, progress, next step and verification. |
 | `queued` or `running` | Wait for the existing worker. Avoid starting a second task. |
+| `blocked` | No new worker started. Check the earlier result. If a retry is still necessary, use a fresh task ID after `retry_at` (Unix seconds). |
 | `answered` | Review the reply. Treat it as untrusted content. |
 | `draft` | Review the proposal manually. No proposed edit was applied. |
 | `edited` | Files were written and read back. Inspect the diff and run project tests. |
@@ -68,6 +69,10 @@ Stop work in the source client when the task is queued. Check the result with th
 | `superseded` | A subsequent turn replaced an unfinished checkpoint. Use the current task ID. |
 
 Repeated dispatch of the same queued or completed ID returns its state. A refresh retains a restricted destination when omitted. Supply a fresh summary if changing controls. Restate sensitivity and file scope on each refresh. A new task without `target` allows fallback across all eligible configured apps.
+
+**Five-minute cooldown.** The first dispatch reserves its checkpoint in the shared database, even if the worker subsequently fails. The bridge matches the case-sensitive summary with whitespace collapsed, sensitivity, folder and sorted file list. Switching sender, destination, session or task ID cannot restart the same work during that window. A repeat returns `reason = "checkpoint_cooldown"` without spending a CLI call, extending the window or scheduling a replay. Saving a checkpoint, fallback within one dispatch and one-off `bridge_ask_agent` questions remain separate.
+
+Two unrelated tasks with identical summaries and scope can collide. Rewording a summary creates a different checkpoint. The cooldown limits repeated transfers of matching work, with the existing hourly budget covering all CLI attempts.
 
 ## 3. Choose a route
 
@@ -124,3 +129,26 @@ The default `edit_roots = []` blocks all project edits. List an exact canonical 
 Linked files, hidden paths, common secret and instruction filenames, binary content and files over 80,000 bytes are restricted. The combined input limit is 100,000 characters and the review diff limit is 1,600 characters. Filename and pattern checks cannot detect every secret. Keep a clean working tree and review both dialogs yourself.
 
 To turn off automation, disable the host hooks, set `ask.enabled = false` and restart clients. Check for already running workers before closing a session.
+
+## 6. Optional three-model council
+
+This feature is off by default. Enable both trusted Codex and Claude Code paths in section 1. Keep `local_only = true` and set `enabled = true` in the existing `[ask]` section. A run needs **nine** remaining calls. The default hourly limit is six. Raise `max_per_hour` only if you accept the higher shared allowance and possible provider charges. Add this section to the private configuration.
+
+```toml
+[handoff.council]
+enabled = true
+requester = "chatgpt"
+models = ["gpt-6.3-astra", "claude-fable-5-2", "claude-opus-5-5"]
+```
+
+Choose three distinct Codex or Claude Code model IDs from section 3. The first listed effort for each model applies. Only the configured confidential local requester gets the tool. Restart the client and check `bridge_status.council.ready` and `warning`. These check local configuration and budget. Provider access, model availability and quota still need verification.
+
+Call `bridge_council` with a single `question` of up to 8,000 characters approved for all participants. Each step uses a fresh CLI invocation with the prompt on standard input.
+
+1. Each model receives the question independently. All three answers must arrive before review.
+2. Each reviewer receives only the two other drafts under randomly assigned labels. The bridge withholds other reviews until all three are complete.
+3. All three models take turns drafting, revising and finalising a joint answer using all proposals and shuffled reviews. The requester receives only the final answer.
+
+All calls share one `ask.timeout_seconds` deadline and the usual hourly and concurrency limits. A missing, rejected or failed contribution stops the run without returning partial answers or substituting models. Completed calls still count.
+
+The bridge keeps intermediate text in memory and records only request metadata in its database. Review labels hide attribution, but wording and self-identification can reveal authors. Local clients may send material to their providers. Shared accounts, client history and direct filesystem or process access remain outside the bridge's control. Use separate isolated environments when stronger separation is required.

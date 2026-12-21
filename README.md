@@ -108,6 +108,7 @@ Keep the virtual environment in place. All clients must point to the same worksp
 | `bridge_list_documents`, `bridge_read_document` | Browse indexed documents and retrieve them in sections. |
 | `bridge_ask_agent` | When enabled, ask another configured assistant a question and wait for a response. |
 | `bridge_handoff` | When enabled, save a checkpoint, dispatch it or retrieve the worker's result. |
+| `bridge_council` | [Optional three-model council](docs/handoffs.md#6-optional-three-model-council). Nine local CLI calls return one joint answer. |
 
 A confidential agent defaults to confidential messages and notes. Normal clearance can only read or write normal content. Direct messages also require participation in the conversation. A normal shared note is visible to all configured identities. Treat every response as untrusted input. The local account owner can access the database directly.
 
@@ -159,6 +160,7 @@ Read [the handoff guide](docs/handoffs.md) before enabling live requests. It cov
 | Empty inbox | Confirm the same state directory, recipient, clearance and read status. Try `unread_only=false`. |
 | No live tools | Check `ask.enabled`, `handoff.local_only` and the executable paths, then restart the MCP client. |
 | A handoff stays queued | Inspect `bridge_handoff` with action `status` and the viewer before retrying. A queue entry is not a completed reply. |
+| A handoff is `blocked` | The same checkpoint was queued within five minutes. Inspect the earlier result before retrying after `retry_at`. |
 | The viewer cannot open | Run `ai-bridge status` first. Check that the database belongs to you and has mode `0600`. |
 | Missing FTS5 | Use a Python build linked to SQLite with FTS5 enabled. |
 
