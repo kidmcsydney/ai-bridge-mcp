@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-bridge-mcp"
+version = "0.1.0"
+description = "A local MCP server for shared agent inboxes, versioned notes, Markdown search and optional task handoffs."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11,<3.14"
+keywords = ["mcp", "agent", "handoff", "sqlite", "local-first"]
+dependencies = ["mcp==2.3.0"]
+
+[project.urls]
+Repository = "https://github.com/kidmcsydney/ai-bridge-mcp"
+Issues = "https://github.com/kidmcsydney/ai-bridge-mcp/issues"
+Security = "https://github.com/kidmcsydney/ai-bridge-mcp/security/policy"
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "httpx2==2.18.1", "anyio==4.16.0"]
+
+[project.scripts]
+ai-bridge = "ai_bridge.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ai_bridge = ["config.sample.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

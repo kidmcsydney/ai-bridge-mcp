@@ -1,0 +1,37 @@
+# Python builds and tools
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv*/
+venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# Machine-specific settings, credentials and local data
+.DS_Store
+.idea/
+.vscode/
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite*
+*.db*
+*.log
+*.jsonl
+*.bak
+*.zip
+config.toml
+workspace.md
+handoff.md
+.mcp.json
+mcp_config.json
+credentials*
+secrets*
+local/
+exports/

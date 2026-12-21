@@ -1,0 +1,30 @@
+# Safe starting point. Each client sets its own BRIDGE_AGENT.
+# No files are indexed and no external program is launched by default.
+auto_index = false
+
+[agents.muse]
+clearance = "normal"
+
+[ask]
+enabled = false
+timeout_seconds = 180
+max_per_hour = 6
+
+[handoff]
+local_only = true
+edit_roots = []
+
+[handoff.executables]
+# Uncomment only trusted, absolute executable paths that you have verified.
+# chatgpt = "/absolute/path/to/codex"
+# claude-code = "/absolute/path/to/claude"
+# antigravity = "/absolute/path/to/agy"
+# muse = "/absolute/path/to/muse"
+
+# Index only material you intend to share. Review SECURITY.md before changing.
+# [projects.demo]
+# title = "Synthetic demo"
+# roots = ["/absolute/path/to/curated-markdown"]
+# include = ["**/*.md"]
+# default_sensitivity = "confidential"
+# confidential_globs = ["*"]
