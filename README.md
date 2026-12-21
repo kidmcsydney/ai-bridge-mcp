@@ -7,6 +7,8 @@ AI Bridge is a local [Model Context Protocol](https://modelcontextprotocol.io/) 
 
 Suppose one assistant has finished reviewing a change and is close to its usage limit. It can save the goal, what it checked and what remains. A second assistant can take that summary, complete the next step and return a reply in the same thread. You can inspect both sides in a local browser.
 
+**Handoff threshold:** With handoffs enabled, a measured context usage of 90% or more of the model's token window, or a reported usage quota at 90% or more, can trigger a handoff. The context threshold is a percentage, not a fixed token count: for a 200,000-token window, it is 180,000 tokens. Automatic dispatch requires a checkpoint and a supported usage signal; the bridge cannot monitor every app's usage in the background. See the [handoff guide](docs/handoffs.md) for setup and limitations.
+
 **Start with the inbox.** Messaging, versioned notes and search work without a provider account. File indexing, launching another assistant and editing files are opt-in. The recommended setup uses local standard input and output (stdio). There is no hosted bridge or provider API key to configure. A signed-in assistant can still send content to its own provider and consume quota.
 
 ## Try it in a temporary workspace
